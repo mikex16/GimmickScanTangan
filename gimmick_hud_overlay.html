@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scene 2 (GimmickVideo) - 10 to 0 Sci-Fi Countdown HUD</title>
+  <style>
+    :root {
+      --cyan: #00f3ff;
+      --cyan-dim: rgba(0, 243, 255, 0.22);
+      --gold: #ffb800;
+      --emerald: #00ff88;
+      --bg-panel: rgba(4, 14, 24, 0.72);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: transparent;
+      font-family: "Consolas", "Courier New", monospace;
+      color: var(--cyan);
+    }
+
+    body.dark-mode {
+      background: radial-gradient(circle at center, #071d32 0%, #020810 72%, #000000 100%);
+    }
+
+    .scanlines {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(0, 243, 255, 0.03) 0px,
+        rgba(0, 243, 255, 0.03) 1px,
+        transparent 2px,
+        transparent 4px
+      );
+      z-index: 10;
+    }
+
+    canvas#hudCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    /* Top Header HUD Bar */
+    .top-bar {
+      position: fixed;
+      top: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 88vw;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 28px;
+      background: var(--bg-panel);
+      border: 1px solid var(--cyan);
+      border-top: 3px solid var(--cyan);
+      box-shadow: 0 0 22px rgba(0, 243, 255, 0.25);
+      clip-path: polygon(0 0, 100% 0, 98% 100%, 2% 100%);
+      z-index: 5;
+      animation: slideDown 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    .top-bar .left-group,
+    .top-bar .right-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 13px;
+      letter-spacing: 2px;
+    }
+
+    .top-bar .center-title {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 5px;
+      color: #ffffff;
+      text-shadow: 0 0 12px var(--cyan);
+      text-align: center;
+    }
+
+    .badge-ok {
+      color: var(--emerald);
+      font-weight: bold;
+      text-shadow: 0 0 8px var(--emerald);
+    }
+
+    /* Center Countdown Readout Overlay inside Reactor */
+    .countdown-center {
+      position: fixed;
+      top: calc(50% - 24px);
+      left: 50%;
+      transform: translate(-50%, -50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 7;
+      pointer-events: none;
+      text-align: center;
+    }
+
+    .countdown-label {
+      font-size: 14px;
+      letter-spacing: 5px;
+      color: var(--gold);
+      text-shadow: 0 0 10px rgba(255, 184, 0, 0.8);
+      margin-bottom: -6px;
+    }
+
+    .countdown-number {
+      font-size: 132px;
+      font-weight: 900;
+      line-height: 1.05;
+      color: #ffffff;
+      text-shadow:
+        0 0 22px var(--cyan),
+        0 0 48px var(--cyan),
+        0 0 85px rgba(0, 243, 255, 0.6);
+      transition: color 0.2s ease, text-shadow 0.2s ease;
+    }
+
+    .countdown-number.final-three {
+      color: #fff6d6;
+      text-shadow:
+        0 0 25px var(--gold),
+        0 0 55px var(--gold),
+        0 0 95px rgba(255, 184, 0, 0.85);
+    }
+
+    .countdown-number.zero-launch {
+      font-size: 74px;
+      letter-spacing: 6px;
+      color: #ffffff;
+      text-shadow:
+        0 0 24px var(--emerald),
+        0 0 55px var(--emerald),
+        0 0 95px var(--cyan);
+    }
+
+    .countdown-pop {
+      animation: numPulse 0.42s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes numPulse {
+      0%   { transform: scale(1.38); opacity: 0.55; }
+      65%  { transform: scale(0.96); opacity: 1; }
+      100% { transform: scale(1.0); opacity: 1; }
+    }
+
+    .countdown-sub {
+      font-size: 13px;
+      letter-spacing: 3px;
+      color: var(--emerald);
+      margin-top: 4px;
+    }
+
+    /* Side Telemetry Panels */
+    .side-panel {
+      position: fixed;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 275px;
+      padding: 16px;
+      background: var(--bg-panel);
+      border: 1px solid rgba(0, 243, 255, 0.45);
+      box-shadow: 0 0 18px rgba(0, 243, 255, 0.15);
+      z-index: 5;
+      font-size: 12px;
+      line-height: 1.65;
+      letter-spacing: 1.2px;
+    }
+
+    .side-panel.left {
+      left: 28px;
+      border-left: 4px solid var(--cyan);
+      animation: slideRight 0.8s ease-out forwards;
+    }
+
+    .side-panel.right {
+      right: 28px;
+      border-right: 4px solid var(--gold);
+      animation: slideLeft 0.8s ease-out forwards;
+    }
+
+    .panel-title {
+      font-size: 13px;
+      font-weight: bold;
+      color: var(--gold);
+      border-bottom: 1px solid rgba(255, 184, 0, 0.4);
+      padding-bottom: 6px;
+      margin-bottom: 10px;
+      letter-spacing: 2px;
+    }
+
+    .metric-row {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 5px;
+    }
+
+    .metric-bar {
+      width: 100%;
+      height: 7px;
+      background: rgba(0, 243, 255, 0.15);
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+
+    .metric-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--cyan), var(--emerald));
+      width: 0%;
+      transition: width 0.25s linear;
+    }
+
+    /* Center Ceremonial Banner */
+    .center-banner {
+      position: fixed;
+      bottom: 88px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 14px 46px;
+      background: rgba(3, 18, 28, 0.84);
+      border: 2px solid var(--cyan);
+      box-shadow: 0 0 28px rgba(0, 243, 255, 0.32), inset 0 0 18px rgba(0, 243, 255, 0.15);
+      text-align: center;
+      z-index: 6;
+      clip-path: polygon(3% 0, 97% 0, 100% 50%, 97% 100%, 3% 100%, 0% 50%);
+      transition: border-color 0.3s ease, box-shadow 0.3s ease;
+    }
+
+    .center-banner.launched {
+      border-color: var(--emerald);
+      box-shadow: 0 0 36px rgba(0, 255, 136, 0.55), inset 0 0 24px rgba(0, 255, 136, 0.22);
+    }
+
+    .center-banner .sub {
+      font-size: 13px;
+      letter-spacing: 4px;
+      color: var(--gold);
+      margin-bottom: 4px;
+    }
+
+    .center-banner .main {
+      font-size: 27px;
+      font-weight: 800;
+      letter-spacing: 5px;
+      color: #ffffff;
+      text-shadow: 0 0 14px var(--cyan);
+    }
+
+    /* Bottom Footer Telemetry */
+    .bottom-bar {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 88vw;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 26px;
+      background: var(--bg-panel);
+      border: 1px solid rgba(0, 243, 255, 0.5);
+      font-size: 12px;
+      letter-spacing: 2px;
+      z-index: 5;
+    }
+
+    @keyframes slideDown {
+      from { transform: translate(-50%, -80px); opacity: 0; }
+      to   { transform: translate(-50%, 0); opacity: 1; }
+    }
+    @keyframes slideRight {
+      from { transform: translate(-120px, -50%); opacity: 0; }
+      to   { transform: translate(0, -50%); opacity: 1; }
+    }
+    @keyframes slideLeft {
+      from { transform: translate(120px, -50%); opacity: 0; }
+      to   { transform: translate(0, -50%); opacity: 1; }
+    }
+  </style>
+</head>
+<body>
+  <div class="scanlines"></div>
+  <canvas id="hudCanvas"></canvas>
+
+  <!-- Top HUD Bar -->
+  <div class="top-bar">
+    <div class="left-group">
+      <span>PROTOCOL // <strong style="color:#fff">INAUGURATION-X5</strong></span>
+      <span>BIOMETRIC LINK: <span class="badge-ok">VERIFIED (99.9%)</span></span>
+    </div>
+    <div class="center-title" id="hudHeaderTitle">INAUGURATION LAUNCH SEQUENCE</div>
+    <div class="right-group" style="text-align:right">
+      <span>CLEARANCE: <span class="badge-ok">ACCESS GRANTED</span></span>
+      <span id="clockReadout">SYS-TIME: 00:00:00.00</span>
+    </div>
+  </div>
+
+  <!-- Center 10-to-0 Countdown inside Reactor -->
+  <div class="countdown-center">
+    <div class="countdown-label" id="cdLabel">T-MINUS LAUNCH COUNTDOWN</div>
+    <div class="countdown-number" id="cdNumber">10</div>
+    <div class="countdown-sub" id="cdSub">CHARGING HOLOGRAPHIC CORE...</div>
+  </div>
+
+  <!-- Left Telemetry Panel -->
+  <div class="side-panel left">
+    <div class="panel-title">LAUNCH TELEMETRY</div>
+    <div class="metric-row"><span>BIOMETRIC AUTH</span><span class="badge-ok">LOCKED</span></div>
+    <div class="metric-row"><span>REACTOR CHARGE</span><span id="chargePct" style="color:var(--gold)">0%</span></div>
+    <div class="metric-bar"><div class="metric-bar-fill" id="chargeBar"></div></div>
+    <div class="metric-row"><span>NEURAL KEY HASH</span><span id="hashVal">0x8F9A2C1E</span></div>
+    <div style="margin-top:10px; color:rgba(0,243,255,0.8); font-size:11px;" id="scrollingLog">
+      &gt; BIOMETRIC CLEARANCE ACCEPTED<br/>
+      &gt; COUNTDOWN SEQUENCE: 10s<br/>
+      &gt; NEXT TARGET: SCENE 3 (VIDEO)<br/>
+      &gt; STINGER-2 ARMED &amp; READY
+    </div>
+  </div>
+
+  <!-- Right Telemetry Panel -->
+  <div class="side-panel right">
+    <div class="panel-title">SEQUENCE STATUS</div>
+    <div class="metric-row"><span>SCENE 1 (SCAN)</span><span class="badge-ok">COMPLETED</span></div>
+    <div class="metric-row"><span>SCENE 2 (HUD)</span><span style="color:var(--gold)" id="scene2State">COUNTDOWN</span></div>
+    <div class="metric-row"><span>SCENE 3 (VIDEO)</span><span id="scene3State">STANDBY</span></div>
+    <div class="metric-row"><span>FRAME SYNC</span><span>60.0 FPS</span></div>
+    <div style="margin-top:12px; font-size:11px; color:var(--gold);">
+      [AUTO-SWITCHES TO SCENE 3 AT 0]<br/>
+      [KEYS: 'R' RESTART | 'B' DARK BG]
+    </div>
+  </div>
+
+  <!-- Center Ceremonial Launch Banner -->
+  <div class="center-banner" id="centerBanner">
+    <div class="sub" id="bannerSub">BIOMETRIC AUTHORIZATION COMPLETE</div>
+    <div class="main" id="bannerMain">PREPARING OFFICIAL INAUGURATION LAUNCH</div>
+  </div>
+
+  <!-- Bottom HUD Bar -->
+  <div class="bottom-bar">
+    <span>STATUS: <span class="badge-ok" id="footerStatus">COUNTDOWN ACTIVE</span></span>
+    <span>NEXT SCENE: <strong style="color:var(--gold)">OFFICIAL VIDEO (SCENE 3)</strong></span>
+    <span id="coordReadout">T-MINUS: 10.0s</span>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    // Default dark sci-fi background unless ?bg=transparent is explicitly passed
+    if (params.get("bg") !== "transparent") {
+      document.body.classList.add("dark-mode");
+    }
+    if (params.get("title")) {
+      document.getElementById("hudHeaderTitle").textContent = params.get("title");
+    }
+    const customMain = params.get("main") || "SISTEM RASMI DILANCARKAN";
+    const totalCountdownSec = parseFloat(params.get("countdown") || "10");
+
+    const cdNumberEl = document.getElementById("cdNumber");
+    const cdLabelEl = document.getElementById("cdLabel");
+    const cdSubEl = document.getElementById("cdSub");
+    const chargePctEl = document.getElementById("chargePct");
+    const chargeBarEl = document.getElementById("chargeBar");
+    const centerBannerEl = document.getElementById("centerBanner");
+    const bannerSubEl = document.getElementById("bannerSub");
+    const bannerMainEl = document.getElementById("bannerMain");
+    const coordReadoutEl = document.getElementById("coordReadout");
+    const scene2StateEl = document.getElementById("scene2State");
+    const scene3StateEl = document.getElementById("scene3State");
+    const footerStatusEl = document.getElementById("footerStatus");
+
+    let countdownStartMs = performance.now();
+    let lastDisplayedSec = -1;
+    let scene3Triggered = false;
+    let shockwaves = [];
+
+    function restartCountdown() {
+      countdownStartMs = performance.now();
+      lastDisplayedSec = -1;
+      scene3Triggered = false;
+      shockwaves = [];
+      cdNumberEl.classList.remove("final-three", "zero-launch");
+      centerBannerEl.classList.remove("launched");
+      cdLabelEl.textContent = "T-MINUS LAUNCH COUNTDOWN";
+      bannerSubEl.textContent = "BIOMETRIC AUTHORIZATION COMPLETE";
+      bannerMainEl.textContent = "PREPARING OFFICIAL INAUGURATION LAUNCH";
+      scene2StateEl.textContent = "COUNTDOWN";
+      scene3StateEl.textContent = "STANDBY";
+      scene3StateEl.className = "";
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "b" || e.key === "B") {
+        document.body.classList.toggle("dark-mode");
+      } else if (e.key === "r" || e.key === "R") {
+        restartCountdown();
+      }
+    });
+
+    function triggerScene3InOBS() {
+      if (scene3Triggered) return;
+      scene3Triggered = true;
+      scene2StateEl.textContent = "FINISHED";
+      scene3StateEl.textContent = "LAUNCHING...";
+      scene3StateEl.className = "badge-ok";
+      footerStatusEl.textContent = "TRANSITIONING TO SCENE 3";
+
+      // Notify Python Control Server to switch OBS to Scene 3 using Stinger 2
+      fetch("/trigger_scene3", { method: "POST" }).catch(() => {
+        fetch("http://localhost:5050/trigger_scene3", { method: "POST" }).catch(() => {});
+      });
+    }
+
+    const canvas = document.getElementById("hudCanvas");
+    const ctx = canvas.getContext("2d");
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    const particles = Array.from({ length: 55 }, () => ({
+      x: Math.random() * window.innerWidth,
+      y: Math.random() * window.innerHeight,
+      r: 1 + Math.random() * 2.4,
+      vx: (Math.random() - 0.5) * 0.7,
+      vy: -0.4 - Math.random() * 0.9,
+      alpha: 0.25 + Math.random() * 0.6
+    }));
+
+    function drawCornerBrackets(w, h) {
+      const pad = 18;
+      const len = 55;
+      ctx.strokeStyle = "#00f3ff";
+      ctx.lineWidth = 3;
+
+      ctx.beginPath();
+      ctx.moveTo(pad, pad + len); ctx.lineTo(pad, pad); ctx.lineTo(pad + len, pad);
+      ctx.moveTo(w - pad - len, pad); ctx.lineTo(w - pad, pad); ctx.lineTo(w - pad, pad + len);
+      ctx.moveTo(pad, h - pad - len); ctx.lineTo(pad, h - pad); ctx.lineTo(pad + len, h - pad);
+      ctx.moveTo(w - pad - len, h - pad); ctx.lineTo(w - pad, h - pad); ctx.lineTo(w - pad, h - pad - len);
+      ctx.stroke();
+    }
+
+    function drawCenterReactor(cx, cy, t, progress) {
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      const speedBoost = 1.0 + progress * 2.2;
+
+      // Outer subtle reticle ring
+      ctx.strokeStyle = "rgba(0, 243, 255, 0.25)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 248, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 360-degree Countdown Progress Arc
+      ctx.strokeStyle = progress >= 1.0 ? "#00ff88" : (progress > 0.7 ? "#ffb800" : "#00f3ff");
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(0, 0, 224, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+      ctx.stroke();
+
+      // Rotating segmented cyan ring
+      ctx.save();
+      ctx.rotate(t * 0.55 * speedBoost);
+      ctx.strokeStyle = "rgba(0, 243, 255, 0.82)";
+      ctx.lineWidth = 3.5;
+      for (let i = 0; i < 4; i++) {
+        ctx.beginPath();
+        ctx.arc(0, 0, 196, i * (Math.PI / 2) + 0.15, (i + 1) * (Math.PI / 2) - 0.25);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Counter-rotating gold arc ring
+      ctx.save();
+      ctx.rotate(-t * 0.85 * speedBoost);
+      ctx.strokeStyle = "rgba(255, 184, 0, 0.85)";
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.arc(0, 0, 165, i * ((Math.PI * 2) / 3) + 0.18, (i + 1) * ((Math.PI * 2) / 3) - 0.32);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Degree tick marks
+      ctx.save();
+      ctx.rotate(t * 0.25);
+      ctx.strokeStyle = "rgba(0, 255, 136, 0.6)";
+      ctx.lineWidth = 1.5;
+      for (let deg = 0; deg < 360; deg += 10) {
+        const rad = (deg * Math.PI) / 180;
+        const rIn = deg % 30 === 0 ? 136 : 142;
+        const rOut = 148;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(rad) * rIn, Math.sin(rad) * rIn);
+        ctx.lineTo(Math.cos(rad) * rOut, Math.sin(rad) * rOut);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.restore();
+    }
+
+    function drawEqualizerBars(w, h, t, progress) {
+      const barCount = 36;
+      const barWidth = 6;
+      const gap = 4;
+      const totalW = barCount * (barWidth + gap);
+      const startX = (w - totalW) / 2;
+      const baseY = h - 66;
+
+      for (let i = 0; i < barCount; i++) {
+        const wave =
+          Math.sin(t * (6 + progress * 6) + i * 0.45) * 0.5 +
+          Math.cos(t * 4.0 - i * 0.3) * 0.5;
+        const bh = Math.max(4, Math.abs(wave) * (24 + progress * 14) + 4);
+        ctx.fillStyle = progress >= 1.0
+          ? "rgba(0, 255, 136, 0.8)"
+          : (i % 4 === 0 ? "rgba(255, 184, 0, 0.78)" : "rgba(0, 243, 255, 0.68)");
+        ctx.fillRect(startX + i * (barWidth + gap), baseY - bh, barWidth, bh);
+      }
+    }
+
+    function animate(nowMs) {
+      const elapsedSec = (nowMs - countdownStartMs) / 1000;
+      const remaining = Math.max(0, totalCountdownSec - elapsedSec);
+      const secInt = Math.ceil(remaining);
+      const progress = Math.min(1.0, elapsedSec / totalCountdownSec);
+
+      const w = canvas.width;
+      const h = canvas.height;
+      const cx = w / 2;
+      const cy = h / 2 - 24;
+
+      // Update countdown integer & trigger shockwave every second tick
+      if (secInt !== lastDisplayedSec) {
+        lastDisplayedSec = secInt;
+
+        // Re-trigger CSS scale pulse animation
+        cdNumberEl.classList.remove("countdown-pop");
+        void cdNumberEl.offsetWidth;
+        cdNumberEl.classList.add("countdown-pop");
+
+        shockwaves.push({ r: 145, alpha: 0.9, color: secInt <= 3 ? "#ffb800" : "#00f3ff" });
+
+        if (secInt > 0) {
+          cdNumberEl.textContent = String(secInt);
+          if (secInt <= 3) {
+            cdNumberEl.classList.add("final-three");
+            cdSubEl.textContent = "IGNITION SEQUENCE ENGAGED...";
+          } else if (secInt <= 6) {
+            cdSubEl.textContent = "SYNCHRONIZING MAINFRAME UPLINK...";
+          } else {
+            cdSubEl.textContent = "CHARGING HOLOGRAPHIC CORE...";
+          }
+        } else {
+          // Reached 0!
+          cdNumberEl.classList.remove("final-three");
+          cdNumberEl.classList.add("zero-launch");
+          cdNumberEl.textContent = "0";
+          cdLabelEl.textContent = "SEQUENCE COMPLETE";
+          cdSubEl.textContent = "LAUNCHING INAUGURATION VIDEO!";
+          centerBannerEl.classList.add("launched");
+          bannerSubEl.textContent = "COUNTDOWN COMPLETE // 00:00";
+          bannerMainEl.textContent = customMain;
+          shockwaves.push({ r: 120, alpha: 1.0, color: "#00ff88" });
+
+          // Hold '0' briefly (0.65s) so audience sees 0, then trigger Scene 3 Stinger transition!
+          setTimeout(triggerScene3InOBS, 650);
+        }
+      }
+
+      const pct = Math.round(progress * 100);
+      chargePctEl.textContent = `${pct}%`;
+      chargeBarEl.style.width = `${pct}%`;
+      coordReadoutEl.textContent = `T-MINUS: ${remaining.toFixed(1)}s`;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Floating particles
+      for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy * (1 + progress * 1.5);
+        if (p.y < 0) p.y = h;
+        if (p.x < 0) p.x = w;
+        if (p.x > w) p.x = 0;
+
+        ctx.fillStyle = `rgba(0, 243, 255, ${p.alpha})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Expanding pulse shockwave rings
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
+        const sw = shockwaves[i];
+        sw.r += 9.5;
+        sw.alpha -= 0.022;
+        if (sw.alpha <= 0) {
+          shockwaves.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, sw.alpha);
+        ctx.strokeStyle = sw.color;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, sw.r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      drawCornerBrackets(w, h);
+      drawCenterReactor(cx, cy, elapsedSec, progress);
+      drawEqualizerBars(w, h, elapsedSec, progress);
+
+      const d = new Date();
+      const ms = String(d.getMilliseconds()).padStart(3, "0").slice(0, 2);
+      document.getElementById("clockReadout").textContent =
+        `SYS-TIME: ${d.toTimeString().slice(0, 8)}.${ms}`;
+
+      if (Math.floor(elapsedSec * 10) % 6 === 0) {
+        const randHex = Math.floor(Math.random() * 0xffffffff)
+          .toString(16)
+          .toUpperCase()
+          .padStart(8, "0");
+        document.getElementById("hashVal").textContent = `0x${randHex}`;
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Local settings with OBS WebSocket password & personal speaker enrollment
+gimmick_settings.json
+speaker_reference.jpg
+speaker_reference.npy
+debug_*.jpg
