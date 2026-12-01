@@ -1,4 +1,7 @@
 {
+  "video_source_type": "CAMERA",
+  "rtsp_url": "rtsp://192.168.8.10:8554/video",
+  "rtsp_transport": "TCP",
   "camera_index": 0,
   "camera_backend": "DSHOW",
   "frame_width": 1280,

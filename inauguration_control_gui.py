@@ -21,6 +21,7 @@ import math
 import os
 import random
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -51,6 +52,21 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(BASE_DIR, "gimmick_settings.json")
 
 
+def find_ffmpeg_executable() -> str:
+    """Locate ffmpeg on PATH or common Windows install locations."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for candidate in (
+        os.path.join(BASE_DIR, "ffmpeg.exe"),
+        r"C:\nginx\ffmpeg.exe",
+        r"C:\ffmpeg\bin\ffmpeg.exe",
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return "ffmpeg"
+
+
 def cleanup_previous_instances() -> None:
     """
     Ensures no older background instance of inauguration_*.py is holding port 5050
@@ -67,7 +83,9 @@ def cleanup_previous_instances() -> None:
                 if pid in safe_pids or proc.info.get("ppid") in safe_pids:
                     continue
                 cmdline = " ".join(proc.info.get("cmdline") or []).lower()
-                if "inauguration_" in cmdline or ("ffmpeg" in cmdline and "video=" in cmdline):
+                if "inauguration_" in cmdline or (
+                    "ffmpeg" in cmdline and ("video=" in cmdline or "rtsp://" in cmdline)
+                ):
                     proc.kill()
             except Exception:
                 pass
@@ -80,7 +98,10 @@ def cleanup_previous_instances() -> None:
 # ==============================================================================
 @dataclass
 class GimmickSettings:
-    # Camera
+    # Camera / Video Source
+    video_source_type: str = "CAMERA"       # "CAMERA" (USB/DirectShow) or "RTSP"
+    rtsp_url: str = "rtsp://192.168.8.10:8554/video"
+    rtsp_transport: str = "TCP"             # "TCP" or "UDP"
     camera_index: int = 0
     camera_backend: str = "DSHOW"           # "DSHOW" or "AUTO"
     frame_width: int = 1280
@@ -180,7 +201,7 @@ def enumerate_system_cameras(max_fallback_indices: int = 5) -> List[Tuple[int, s
     devices: List[Tuple[int, str]] = []
     try:
         proc = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+            [find_ffmpeg_executable(), "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
             capture_output=True,
             text=True,
             timeout=4,
@@ -255,7 +276,7 @@ class FFmpegDirectShowCapture:
 
     def _build_cmd(self, use_mjpeg: bool) -> List[str]:
         cmd = [
-            "ffmpeg",
+            find_ffmpeg_executable(),
             "-nostdin",
             "-hide_banner",
             "-loglevel", "quiet",
@@ -356,6 +377,191 @@ class FFmpegDirectShowCapture:
         with self._cond:
             self._cond.notify_all()
         self._terminate_proc()
+
+
+class FFmpegRTSPCapture:
+    """
+    Low-latency RTSP network camera reader using an FFmpeg rawvideo pipe
+    (with automatic TCP/UDP fallback, auto-reconnect, and OpenCV fallback).
+    """
+
+    def __init__(
+        self,
+        rtsp_url: str,
+        width: int = 1280,
+        height: int = 720,
+        transport: str = "TCP",
+    ):
+        self.rtsp_url = rtsp_url.strip()
+        self.width = width
+        self.height = height
+        self.transport = "udp" if str(transport).upper() == "UDP" else "tcp"
+        self._proc: Optional[subprocess.Popen] = None
+        self._cv_cap: Optional[cv2.VideoCapture] = None
+        self._running = False
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._latest_frame: Optional[np.ndarray] = None
+        self._frame_id: int = 0
+        self._last_read_id: int = -1
+        self._thread: Optional[threading.Thread] = None
+        self._start()
+
+    def _build_cmd(self, proto: str) -> List[str]:
+        return [
+            find_ffmpeg_executable(),
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-rtsp_transport", proto,
+            "-allowed_media_types", "video",
+            "-timeout", "5000000",
+            "-fflags", "nobuffer+discardcorrupt",
+            "-flags", "low_delay",
+            "-probesize", "500000",
+            "-analyzeduration", "500000",
+            "-i", self.rtsp_url,
+            "-an",
+            "-vf", f"scale={self.width}:{self.height}",
+            "-f", "rawvideo",
+            "-pix_fmt", "bgr24",
+            "-",
+        ]
+
+    def _start(self) -> None:
+        self._running = True
+        self._thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._thread.start()
+
+    def _read_exact(self, stream, nbytes: int) -> bytes:
+        chunks = []
+        remaining = nbytes
+        while remaining > 0 and self._running:
+            chunk = stream.read(remaining)
+            if not chunk:
+                return b""
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks) if remaining == 0 else b""
+
+    def _run_opencv_fallback(self) -> None:
+        print(f"[RTSP] FFmpeg unavailable; falling back to OpenCV capture for {self.rtsp_url}")
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = f"rtsp_transport;{self.transport}"
+        while self._running:
+            cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            self._cv_cap = cap
+            got_first = False
+            while self._running and cap.isOpened():
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    break
+                if frame.shape[1] != self.width or frame.shape[0] != self.height:
+                    frame = cv2.resize(frame, (self.width, self.height))
+                with self._cond:
+                    self._latest_frame = frame
+                    self._frame_id += 1
+                    self._cond.notify_all()
+                if not got_first:
+                    got_first = True
+                    print(f"[RTSP] Connected via OpenCV to {self.rtsp_url} ({self.width}x{self.height})")
+            try:
+                cap.release()
+            except Exception:
+                pass
+            self._cv_cap = None
+            if self._running:
+                time.sleep(1.2)
+
+    def _reader_loop(self) -> None:
+        frame_bytes = self.width * self.height * 3
+        protos = [self.transport, "udp" if self.transport == "tcp" else "tcp"]
+        attempt = 0
+
+        while self._running:
+            proto = protos[attempt % len(protos)]
+            attempt += 1
+            cmd = self._build_cmd(proto)
+            try:
+                creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+                self._proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=frame_bytes * 2,
+                    creationflags=creationflags,
+                )
+            except FileNotFoundError:
+                self._run_opencv_fallback()
+                return
+            except Exception as exc:
+                print(f"[RTSP] Failed to launch ffmpeg for {self.rtsp_url}: {exc}")
+                time.sleep(1.2)
+                continue
+
+            got_first_frame = False
+            while self._running and self._proc and self._proc.poll() is None:
+                try:
+                    raw = self._read_exact(self._proc.stdout, frame_bytes) if self._proc.stdout else b""
+                    if not raw or len(raw) != frame_bytes:
+                        break
+                    arr = np.frombuffer(raw, dtype=np.uint8).reshape((self.height, self.width, 3)).copy()
+                    with self._cond:
+                        self._latest_frame = arr
+                        self._frame_id += 1
+                        self._cond.notify_all()
+                    if not got_first_frame:
+                        got_first_frame = True
+                        attempt = 0  # stick with working transport on reconnect
+                        print(
+                            f"[RTSP] Connected to '{self.rtsp_url}' "
+                            f"({self.width}x{self.height} via {proto.upper()})"
+                        )
+                except Exception:
+                    break
+
+            self._terminate_proc()
+            if self._running:
+                if got_first_frame:
+                    print(f"[RTSP] Stream interrupted ({self.rtsp_url}), reconnecting...")
+                time.sleep(0.8 if not got_first_frame else 1.2)
+
+    def _terminate_proc(self) -> None:
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=0.5)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+
+    def isOpened(self) -> bool:
+        return self._running
+
+    def read(self) -> Tuple[bool, Optional[np.ndarray]]:
+        with self._cond:
+            if self._latest_frame is None or self._frame_id == self._last_read_id:
+                self._cond.wait(timeout=0.05)
+            if self._latest_frame is None:
+                return False, None
+            self._last_read_id = self._frame_id
+            return True, self._latest_frame.copy()
+
+    def release(self) -> None:
+        self._running = False
+        with self._cond:
+            self._cond.notify_all()
+        self._terminate_proc()
+        if self._cv_cap is not None:
+            try:
+                self._cv_cap.release()
+            except Exception:
+                pass
+            self._cv_cap = None
 
 
 # ==============================================================================
@@ -1006,17 +1212,31 @@ class InaugurationControlGUI(ctk.CTk):
     def _build_tab_camera_and_mode(self, parent) -> None:
         parent.grid_columnconfigure(0, weight=1)
 
-        # --- CAMERA SELECTION SECTION ---
+        # --- CAMERA / VIDEO SOURCE SELECTION SECTION ---
         cam_box = ctk.CTkFrame(parent, corner_radius=8)
         cam_box.grid(row=0, column=0, sticky="ew", padx=8, pady=8)
         cam_box.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
             cam_box,
-            text="1. SELECT CAMERA DEVICE",
+            text="1. SELECT VIDEO SOURCE (USB CAMERA / RTSP)",
             font=ctk.CTkFont(size=14, weight="bold"),
             text_color="#00f3ff",
         ).grid(row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(10, 4))
+
+        # Source Type Switcher (USB / Webcam vs RTSP Network Camera)
+        self.seg_source_type = ctk.CTkSegmentedButton(
+            cam_box,
+            values=["USB / Webcam", "RTSP Network Camera"],
+            command=self._on_source_type_changed,
+            height=32,
+            selected_color="#008094",
+            selected_hover_color="#006677",
+        )
+        self.seg_source_type.set(
+            "RTSP Network Camera" if self.settings.video_source_type == "RTSP" else "USB / Webcam"
+        )
+        self.seg_source_type.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(4, 6))
 
         cam_labels = [label for _, label in self.camera_list]
         current_label = cam_labels[0] if cam_labels else "[0] Camera 0"
@@ -1032,7 +1252,7 @@ class InaugurationControlGUI(ctk.CTk):
             height=34,
         )
         self.cmb_camera.set(current_label)
-        self.cmb_camera.grid(row=1, column=0, sticky="ew", padx=(12, 6), pady=6)
+        self.cmb_camera.grid(row=2, column=0, sticky="ew", padx=(12, 6), pady=4)
 
         btn_refresh_cam = ctk.CTkButton(
             cam_box,
@@ -1041,11 +1261,55 @@ class InaugurationControlGUI(ctk.CTk):
             height=34,
             command=self._refresh_camera_list,
         )
-        btn_refresh_cam.grid(row=1, column=1, padx=(0, 12), pady=6)
+        btn_refresh_cam.grid(row=2, column=1, padx=(0, 12), pady=4)
+
+        # RTSP Network Camera Controls
+        rtsp_frame = ctk.CTkFrame(cam_box, corner_radius=6, fg_color="#182230")
+        rtsp_frame.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(4, 6))
+        rtsp_frame.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            rtsp_frame,
+            text="RTSP Stream URL:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#9fd3e8",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(6, 2))
+
+        self.ent_rtsp_url = ctk.CTkEntry(
+            rtsp_frame,
+            placeholder_text="rtsp://192.168.8.10:8554/video",
+            height=32,
+        )
+        self.ent_rtsp_url.insert(0, self.settings.rtsp_url)
+        self.ent_rtsp_url.bind("<Return>", lambda _e: self._on_connect_rtsp())
+        self.ent_rtsp_url.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 6))
+
+        self.cmb_rtsp_transport = ctk.CTkOptionMenu(
+            rtsp_frame,
+            values=["TCP (Reliable)", "UDP (Lowest Lag)"],
+            command=self._on_rtsp_transport_changed,
+            width=145,
+            height=30,
+        )
+        self.cmb_rtsp_transport.set(
+            "UDP (Lowest Lag)" if self.settings.rtsp_transport.upper() == "UDP" else "TCP (Reliable)"
+        )
+        self.cmb_rtsp_transport.grid(row=2, column=0, sticky="w", padx=(10, 6), pady=(0, 8))
+
+        self.btn_connect_rtsp = ctk.CTkButton(
+            rtsp_frame,
+            text="Switch / Connect RTSP",
+            height=30,
+            fg_color="#008094",
+            hover_color="#006677",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._on_connect_rtsp,
+        )
+        self.btn_connect_rtsp.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(0, 8))
 
         # Backend & Resolution row
         opts_row = ctk.CTkFrame(cam_box, fg_color="transparent")
-        opts_row.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=6)
+        opts_row.grid(row=4, column=0, columnspan=2, sticky="ew", padx=12, pady=6)
         opts_row.grid_columnconfigure(1, weight=1)
         opts_row.grid_columnconfigure(3, weight=1)
 
@@ -1078,7 +1342,7 @@ class InaugurationControlGUI(ctk.CTk):
         )
         if self.settings.mirror_camera:
             self.sw_mirror.select()
-        self.sw_mirror.grid(row=3, column=0, sticky="w", padx=12, pady=(4, 12))
+        self.sw_mirror.grid(row=5, column=0, sticky="w", padx=12, pady=(4, 12))
 
         self.sw_flip_v = ctk.CTkSwitch(
             cam_box,
@@ -1087,7 +1351,7 @@ class InaugurationControlGUI(ctk.CTk):
         )
         if self.settings.flip_vertical:
             self.sw_flip_v.select()
-        self.sw_flip_v.grid(row=3, column=1, sticky="w", padx=6, pady=(4, 12))
+        self.sw_flip_v.grid(row=5, column=1, sticky="w", padx=6, pady=(4, 12))
 
         # --- GIMMICK MODE SELECTION SECTION ---
         mode_box = ctk.CTkFrame(parent, corner_radius=8)
@@ -1575,12 +1839,47 @@ class InaugurationControlGUI(ctk.CTk):
     def _on_toggle_projector_window(self) -> None:
         self.settings.show_projector_window = bool(self.sw_projector.get())
 
+    def _on_source_type_changed(self, selected_val: str) -> None:
+        if "RTSP" in selected_val:
+            url = self.ent_rtsp_url.get().strip() if hasattr(self, "ent_rtsp_url") else self.settings.rtsp_url
+            if url:
+                self.settings.rtsp_url = url
+            self.settings.video_source_type = "RTSP"
+            print(f"[CAMERA] Switching video source to RTSP: {self.settings.rtsp_url}")
+        else:
+            self.settings.video_source_type = "CAMERA"
+            print(f"[CAMERA] Switching video source to local Camera #{self.settings.camera_index}")
+        self.settings.save()
+        self._reopen_camera_requested = True
+
+    def _on_connect_rtsp(self) -> None:
+        url = self.ent_rtsp_url.get().strip()
+        if not url:
+            return
+        self.settings.rtsp_url = url
+        self.settings.video_source_type = "RTSP"
+        if hasattr(self, "seg_source_type"):
+            self.seg_source_type.set("RTSP Network Camera")
+        self.settings.save()
+        self._reopen_camera_requested = True
+        print(f"[CAMERA] Requesting live switch to RTSP stream: {url} ({self.settings.rtsp_transport})")
+
+    def _on_rtsp_transport_changed(self, val: str) -> None:
+        self.settings.rtsp_transport = "UDP" if "UDP" in val.upper() else "TCP"
+        self.settings.save()
+        if self.settings.video_source_type == "RTSP":
+            self._reopen_camera_requested = True
+
     def _on_camera_dropdown_changed(self, selected_label: str) -> None:
         m = re.match(r"\[(\d+)\]", selected_label)
         if m:
             new_idx = int(m.group(1))
             self.settings.camera_index = new_idx
+            self.settings.video_source_type = "CAMERA"
+            if hasattr(self, "seg_source_type"):
+                self.seg_source_type.set("USB / Webcam")
             self._sync_module_configs()
+            self.settings.save()
             self._reopen_camera_requested = True
             print(f"[CAMERA] Requesting live switch to camera index {new_idx} ({selected_label})")
 
@@ -1629,6 +1928,10 @@ class InaugurationControlGUI(ctk.CTk):
         self._sync_module_configs()
 
     def _pull_text_entries(self) -> None:
+        if hasattr(self, "ent_rtsp_url"):
+            rtsp_val = self.ent_rtsp_url.get().strip()
+            if rtsp_val:
+                self.settings.rtsp_url = rtsp_val
         self.settings.obs_host = self.ent_obs_host.get().strip() or "localhost"
         try:
             self.settings.obs_port = int(self.ent_obs_port.get().strip())
@@ -1671,6 +1974,13 @@ class InaugurationControlGUI(ctk.CTk):
         self._sync_module_configs()
 
         # Refresh GUI widgets to match factory defaults
+        if hasattr(self, "seg_source_type"):
+            self.seg_source_type.set("USB / Webcam")
+        if hasattr(self, "ent_rtsp_url"):
+            self.ent_rtsp_url.delete(0, "end")
+            self.ent_rtsp_url.insert(0, self.settings.rtsp_url)
+        if hasattr(self, "cmb_rtsp_transport"):
+            self.cmb_rtsp_transport.set("TCP (Reliable)")
         for idx, lbl in self.camera_list:
             if idx == self.settings.camera_index:
                 self.cmb_camera.set(lbl)
@@ -1750,6 +2060,14 @@ class InaugurationControlGUI(ctk.CTk):
         return None
 
     def _open_camera_capture(self):
+        if self.settings.video_source_type == "RTSP" and self.settings.rtsp_url.strip():
+            return FFmpegRTSPCapture(
+                rtsp_url=self.settings.rtsp_url.strip(),
+                width=self.settings.frame_width,
+                height=self.settings.frame_height,
+                transport=self.settings.rtsp_transport,
+            )
+
         idx = self.settings.camera_index
         dev_name = self._get_device_name_for_index(idx)
         if dev_name:
@@ -1811,12 +2129,17 @@ class InaugurationControlGUI(ctk.CTk):
                     frame = np.zeros(
                         (self.settings.frame_height, self.settings.frame_width, 3), dtype=np.uint8
                     )
+                    no_sig_msg = (
+                        f"CONNECTING / NO SIGNAL ON RTSP: {self.settings.rtsp_url}"
+                        if self.settings.video_source_type == "RTSP"
+                        else f"NO SIGNAL ON CAMERA [{self.settings.camera_index}] - SELECT ANOTHER CAMERA IN GUI"
+                    )
                     cv2.putText(
                         frame,
-                        f"NO SIGNAL ON CAMERA [{self.settings.camera_index}] - SELECT ANOTHER CAMERA IN GUI",
+                        no_sig_msg,
                         (45, self.settings.frame_height // 2),
                         cv2.FONT_HERSHEY_SIMPLEX,
-                        0.75,
+                        0.72,
                         (0, 140, 255),
                         2,
                         cv2.LINE_AA,
@@ -2361,11 +2684,13 @@ class InaugurationControlGUI(ctk.CTk):
         # Update top badges
         stage_color = "#00ff88" if self.stage == self.STATE_5_ACCESS_GRANTED else "#00f3ff"
         self.lbl_stage_badge.configure(text=f"STAGE: {self.stage}", text_color=stage_color)
+        source_desc = (
+            f"RTSP ({self.settings.rtsp_transport}) [{self.settings.frame_width}x{self.settings.frame_height}]"
+            if self.settings.video_source_type == "RTSP"
+            else f"Camera: #{self.settings.camera_index} ({self.settings.frame_width}x{self.settings.frame_height})"
+        )
         self.lbl_telemetry.configure(
-            text=(
-                f"Zoom: {self.current_zoom:.2f}x  |  FPS: {self.fps:.1f}  |  "
-                f"Camera: #{self.settings.camera_index} ({self.settings.frame_width}x{self.settings.frame_height})"
-            )
+            text=f"Zoom: {self.current_zoom:.2f}x  |  FPS: {self.fps:.1f}  |  {source_desc}"
         )
         if self.obs.connected:
             self.lbl_obs_badge.configure(
